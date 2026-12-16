@@ -473,7 +473,7 @@ async fn a_full_table_makes_room_by_deleting_its_oldest_never_used_client() {
          insert into oauth_clients values
              ('unused-b', 'n', array['https://x.example'], {old}, null),
              ('unused-a', 'n', array['https://x.example'], {old}, null),
-             ('unused-newer', 'n', array['https://x.example'], {recent}, null);",
+             ('unused-0-newer', 'n', array['https://x.example'], {recent}, null);",
         older = at - 7_200,
         old = at - 3_600,
         recent = at - 60
@@ -536,6 +536,15 @@ async fn a_full_table_makes_room_by_deleting_its_oldest_never_used_client() {
         997,
         "a used client is never the one that makes room"
     );
+    assert_eq!(
+        count(
+            &db,
+            "select count(*) from oauth_clients where client_id = 'unused-0-newer'"
+        )
+        .await,
+        1,
+        "age picks the client, not its id"
+    );
 }
 
 #[tokio::test]
@@ -558,7 +567,9 @@ async fn two_registrations_at_once_never_take_the_table_over_1000() {
     let transaction = holder.transaction().await.unwrap();
 
     transaction
-        .execute("lock table oauth_clients in share row exclusive mode", &[])
+        // Blocks the registrations' table lock but not their deletes, so the two can only be
+        // seen waiting while that lock is still taken.
+        .execute("lock table oauth_clients in row exclusive mode", &[])
         .await
         .unwrap();
 
@@ -610,6 +621,10 @@ async fn a_client_idle_longer_than_a_refresh_token_lives_is_deleted_with_its_gra
 
     for each in [&idle, &kept] {
         store.exchange_code(each.clone(), now()).await.unwrap();
+        store
+            .save_consent("42", &each.client_id, now())
+            .await
+            .unwrap();
     }
 
     // The latest a refresh can have been and its token still be live at `later`.
@@ -660,6 +675,23 @@ async fn a_client_idle_longer_than_a_refresh_token_lives_is_deleted_with_its_gra
         0
     );
     assert_eq!(count(&db, &idle_tokens).await, 0, "its tokens went with it");
+    assert_eq!(
+        count(
+            &db,
+            "select count(*) from oauth_consents where client_id = 'idle'"
+        )
+        .await,
+        0,
+        "its consents went with it"
+    );
+    assert_eq!(
+        count(
+            &db,
+            "select count(*) from oauth_consents where client_id = 'kept'"
+        )
+        .await,
+        1
+    );
     assert_eq!(
         count(
             &db,

@@ -6,10 +6,10 @@ use std::time::Duration;
 /// The largest upstream response body a service should accept.
 pub const MAX_RESPONSE_BYTES: usize = 4 << 20;
 
-/// Installs the `ring` TLS provider for the whole process. reqwest is built without a bundled
-/// provider, and a second install is not an error, so every client builder may call this.
+/// Installs the `aws-lc-rs` TLS provider for the whole process. reqwest is built without a
+/// bundled provider, and a second install is not an error, so every client builder may call this.
 pub fn install_crypto_provider() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 }
 
 /// A client builder with the settings of a single-owner server: no redirects, HTTP/1.1 only,

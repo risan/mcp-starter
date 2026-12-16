@@ -48,10 +48,14 @@ fn tls_acceptor(certificate_pem: &[u8], key_pem: &[u8]) -> tokio_rustls::TlsAcce
             .collect::<Result<_, _>>()
             .unwrap();
     let key = PrivateKeyDer::from_pem_slice(key_pem).unwrap();
-    let config = rustls::ServerConfig::builder()
-        .with_no_client_auth()
-        .with_single_cert(certificates, key)
-        .unwrap();
+    let config = rustls::ServerConfig::builder_with_provider(Arc::new(
+        rustls::crypto::aws_lc_rs::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()
+    .expect("aws-lc-rs supports the default protocol versions")
+    .with_no_client_auth()
+    .with_single_cert(certificates, key)
+    .unwrap();
 
     tokio_rustls::TlsAcceptor::from(Arc::new(config))
 }

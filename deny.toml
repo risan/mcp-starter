@@ -2,6 +2,7 @@
 all-features = true
 
 [advisories]
+yanked = "deny"
 
 [bans]
 multiple-versions = "warn"

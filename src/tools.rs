@@ -141,7 +141,7 @@ where
 /// when it is `None` or empty.
 pub fn date_or_today(config: &Config, now: Timestamp, date: Option<&str>) -> Result<Date, String> {
     let Some(date) = date.filter(|date| !date.is_empty()) else {
-        return Ok(now.to_zoned(config.tz.clone()).date());
+        return Ok(now.to_zoned_datetime(config.tz.clone()).date());
     };
 
     match date.parse::<Date>() {

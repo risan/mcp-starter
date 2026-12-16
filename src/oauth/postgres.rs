@@ -132,13 +132,13 @@ impl PgStore {
             "-c statement_timeout={milliseconds} -c lock_timeout={milliseconds}"
         ));
 
-        // The ring provider is named here so the connection never depends on a process-wide
+        // The aws-lc-rs provider is named here so the connection never depends on a process-wide
         // default.
         let tls = rustls::ClientConfig::builder_with_provider(Arc::new(
-            rustls::crypto::ring::default_provider(),
+            rustls::crypto::aws_lc_rs::default_provider(),
         ))
         .with_safe_default_protocol_versions()
-        .expect("ring supports the default protocol versions")
+        .expect("aws-lc-rs supports the default protocol versions")
         .with_root_certificates(roots)
         .with_no_client_auth();
 

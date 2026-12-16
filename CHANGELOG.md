@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.4.0
+
+- Breaking: jiff 0.2 → 1.1. `Timestamp`, `SignedDuration` and `civil::Date` in this crate's
+  API are jiff 1.x types, so a service must move to jiff 1.x too. jiff 1.0 renamed `Zoned` to
+  `ZonedDateTime` and `Timestamp::to_zoned` to `Timestamp::to_zoned_datetime`, and
+  `Timestamp - Timestamp` now gives a `SignedDuration`.
+- TLS uses the `aws-lc-rs` provider instead of `ring`: rustls 0.23.48 deprecated
+  `rustls::crypto::ring::default_provider` (no post-quantum key exchange), and 0.23.49 deprecated
+  `ServerConfig::builder`. `http::install_crypto_provider`, the Postgres store and the test TLS
+  server now use `rustls::crypto::aws_lc_rs::default_provider()`, which offers X25519MLKEM768
+  first. aws-lc-rs builds C code, so a build needs a C compiler (Alpine: `build-base`). A
+  service that names the `ring` provider itself keeps working, but gets the same deprecation
+  warnings until it moves.
+- Newest dependencies: rmcp 3.15, rustls 0.23.49, hyper 1.13.1, hyper-util 0.1.22, tokio
+  1.54.2, tokio-postgres 0.7.19, getrandom 0.4.4, rpassword 7.5.5, serde 1.0.230, serde_json
+  1.0.157, sha2 0.11.3, tracing 0.1.45.
+- `deny.toml` refuses yanked crates (`yanked = "deny"`), and the published package leaves out
+  the `.works/` planning folder.
+
 ## 0.3.2
 
 - `oauth::postgres::PgStore`: a registration also deletes clients not used for the refresh

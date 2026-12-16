@@ -415,8 +415,9 @@ async fn the_client_table_holds_at_most_1000() {
     assert_eq!(count(&db, "select count(*) from oauth_clients").await, 601);
 
     db.batch_execute(&format!(
-        "insert into oauth_clients select 'filler-' || g, 'n', array['https://x.example'], {recent}, null
-             from generate_series(1, 399) g",
+        "insert into oauth_clients select 'filler-' || g, 'n', array['https://x.example'], {recent}, {at}
+             from generate_series(1, 399) g;
+         update oauth_clients set last_used_at = {at};",
         recent = at - 60
     ))
     .await
@@ -439,7 +440,11 @@ async fn the_client_table_holds_at_most_1000() {
         refused.body
     );
     assert!(refused.body.contains("too many registered clients"));
-    assert_eq!(count(&db, "select count(*) from oauth_clients").await, 1000);
+    assert_eq!(
+        count(&db, "select count(*) from oauth_clients").await,
+        1000,
+        "every client was used recently, so none is deleted"
+    );
 
     let store = postgres.store();
 
@@ -450,6 +455,260 @@ async fn the_client_table_holds_at_most_1000() {
             .unwrap(),
         Registered::Full
     );
+    assert_eq!(count(&db, "select count(*) from oauth_clients").await, 1000);
+}
+
+#[tokio::test]
+async fn a_full_table_makes_room_by_deleting_its_oldest_never_used_client() {
+    let Some(postgres) = Postgres::ready().await else {
+        return;
+    };
+    let rig = rig(&postgres).await;
+    let db = postgres.superuser().await;
+    let at = now().as_second();
+
+    db.batch_execute(&format!(
+        "insert into oauth_clients select 'used-' || g, 'n', array['https://x.example'], {older}, {at}
+             from generate_series(1, 997) g;
+         insert into oauth_clients values
+             ('unused-b', 'n', array['https://x.example'], {old}, null),
+             ('unused-a', 'n', array['https://x.example'], {old}, null),
+             ('unused-0-newer', 'n', array['https://x.example'], {recent}, null);",
+        older = at - 7_200,
+        old = at - 3_600,
+        recent = at - 60
+    ))
+    .await
+    .unwrap();
+
+    let registered = rig
+        .client
+        .post_json(
+            "/register",
+            &serde_json::json!({"client_name": "C", "redirect_uris": [CLAUDE_CALLBACK]}),
+        )
+        .await;
+
+    assert_eq!(registered.status, 201, "{}", registered.body);
+    assert_eq!(count(&db, "select count(*) from oauth_clients").await, 1000);
+    assert_eq!(
+        count(
+            &db,
+            "select count(*) from oauth_clients where client_id like 'unused-%'"
+        )
+        .await,
+        2
+    );
+    assert_eq!(
+        count(
+            &db,
+            "select count(*) from oauth_clients where client_id = 'unused-a'"
+        )
+        .await,
+        0,
+        "the oldest never-used client goes, the tie broken by its id"
+    );
+
+    let store = postgres.store();
+
+    assert_eq!(
+        store
+            .register_client(client("one-more"), now())
+            .await
+            .unwrap(),
+        Registered::Accepted
+    );
+    assert_eq!(count(&db, "select count(*) from oauth_clients").await, 1000);
+    assert_eq!(
+        count(
+            &db,
+            "select count(*) from oauth_clients where client_id = 'unused-b'"
+        )
+        .await,
+        0
+    );
+    assert_eq!(
+        count(
+            &db,
+            "select count(*) from oauth_clients where client_id like 'used-%'"
+        )
+        .await,
+        997,
+        "a used client is never the one that makes room"
+    );
+    assert_eq!(
+        count(
+            &db,
+            "select count(*) from oauth_clients where client_id = 'unused-0-newer'"
+        )
+        .await,
+        1,
+        "age picks the client, not its id"
+    );
+}
+
+#[tokio::test]
+async fn two_registrations_at_once_never_take_the_table_over_1000() {
+    let Some(postgres) = Postgres::ready().await else {
+        return;
+    };
+    let store = Arc::new(postgres.store());
+    let mut holder = postgres.superuser().await;
+    let at = now().as_second();
+
+    holder
+        .batch_execute(&format!(
+            "insert into oauth_clients select 'used-' || g, 'n', array['https://x.example'], {at}, {at}
+                 from generate_series(1, 999) g"
+        ))
+        .await
+        .unwrap();
+
+    let transaction = holder.transaction().await.unwrap();
+
+    transaction
+        // Blocks the registrations' table lock but not their deletes, so the two can only be
+        // seen waiting while that lock is still taken.
+        .execute("lock table oauth_clients in row exclusive mode", &[])
+        .await
+        .unwrap();
+
+    let registering = ["left", "right"].map(|id| {
+        let store = store.clone();
+
+        tokio::spawn(async move { store.register_client(client(id), now()).await })
+    });
+
+    wait_for_waiting(&postgres.superuser().await, 2).await;
+    transaction.commit().await.unwrap();
+
+    for each in registering {
+        assert_eq!(each.await.unwrap().unwrap(), Registered::Accepted);
+    }
+
+    let db = postgres.superuser().await;
+
+    assert_eq!(count(&db, "select count(*) from oauth_clients").await, 1000);
+    assert_eq!(
+        count(
+            &db,
+            "select count(*) from oauth_clients where client_id in ('left', 'right')"
+        )
+        .await,
+        1,
+        "the second made room by deleting the first, which was never used"
+    );
+}
+
+#[tokio::test]
+async fn a_client_idle_longer_than_a_refresh_token_lives_is_deleted_with_its_grants() {
+    let Some(postgres) = Postgres::ready().await else {
+        return;
+    };
+    let store = postgres.store();
+    let db = postgres.superuser().await;
+    let refresh_ttl = SignedDuration::from_hours(60 * 24);
+    let day = SignedDuration::from_hours(24);
+    let later = now() + refresh_ttl + day * 3;
+    let cutoff = (later - refresh_ttl - day).as_second();
+
+    for id in ["idle", "kept"] {
+        store.register_client(client(id), now()).await.unwrap();
+    }
+
+    let idle = grant("idle", "idle", "42");
+    let kept = grant("kept", "kept", "42");
+
+    for each in [&idle, &kept] {
+        store.exchange_code(each.clone(), now()).await.unwrap();
+        store
+            .save_consent("42", &each.client_id, now())
+            .await
+            .unwrap();
+    }
+
+    // The latest a refresh can have been and its token still be live at `later`.
+    let last_refresh = later - refresh_ttl + SignedDuration::from_secs(1);
+    let refreshed = rotation(&kept.tokens, "kept", "kept-2", last_refresh);
+
+    assert_eq!(
+        store
+            .rotate_refresh(refreshed.clone(), last_refresh)
+            .await
+            .unwrap(),
+        Granted::Issued("example offline_access".to_string())
+    );
+
+    db.batch_execute(&format!(
+        "insert into oauth_clients values
+             ('at-cutoff', 'n', array['https://x.example'], 0, {cutoff}),
+             ('past-cutoff', 'n', array['https://x.example'], 0, {past});",
+        past = cutoff - 1
+    ))
+    .await
+    .unwrap();
+
+    let idle_tokens = format!(
+        "select count(*) from oauth_tokens where family = '{}'",
+        idle.family
+    );
+
+    assert_eq!(count(&db, &idle_tokens).await, 2);
+
+    store.register_client(client("new"), later).await.unwrap();
+
+    assert_eq!(
+        count(
+            &db,
+            "select count(*) from oauth_clients where client_id in ('idle', 'past-cutoff')"
+        )
+        .await,
+        0,
+        "used, but idle longer than a refresh token lives plus a day"
+    );
+    assert_eq!(
+        count(
+            &db,
+            "select count(*) from oauth_families where client_id = 'idle'"
+        )
+        .await,
+        0
+    );
+    assert_eq!(count(&db, &idle_tokens).await, 0, "its tokens went with it");
+    assert_eq!(
+        count(
+            &db,
+            "select count(*) from oauth_consents where client_id = 'idle'"
+        )
+        .await,
+        0,
+        "its consents went with it"
+    );
+    assert_eq!(
+        count(
+            &db,
+            "select count(*) from oauth_consents where client_id = 'kept'"
+        )
+        .await,
+        1
+    );
+    assert_eq!(
+        count(
+            &db,
+            "select count(*) from oauth_clients where client_id in ('kept', 'at-cutoff', 'new')"
+        )
+        .await,
+        3
+    );
+
+    let next = rotation(&refreshed.tokens, "kept", "kept-3", later);
+
+    assert_eq!(
+        store.rotate_refresh(next.clone(), later).await.unwrap(),
+        Granted::Issued("example offline_access".to_string()),
+        "a client with a live refresh token keeps working"
+    );
+    assert!(verified(&store, &next.tokens, later).await);
 }
 
 #[tokio::test]

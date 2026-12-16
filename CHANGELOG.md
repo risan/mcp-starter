@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.3.2
+
+- `oauth::postgres::PgStore`: a registration also deletes clients not used for the refresh
+  token lifetime plus a day (61 days), with their consents and grants. No such client holds a
+  live refresh token, since every exchange and refresh marks its client used. A client used
+  once used to be kept for good.
+- When the table is still at 1000 clients after that, the registration deletes the oldest
+  never-used client and is accepted. It is refused only when all 1000 were used within the 61
+  days. Before, a full table refused every new client, so anyone who registered 1000 clients
+  and used each once locked new connectors out.
+
 ## 0.3.1
 
 - `mcp_starter::sentry`: `Reporter` writes an error line to stderr and, when built with a

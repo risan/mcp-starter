@@ -9,6 +9,7 @@ repository = "https://github.com/risan/mcp-starter"
 readme = "README.md"
 keywords = ["mcp", "mcp-server", "oauth", "self-hosted", "streamable-http"]
 categories = ["web-programming::http-server", "authentication"]
+exclude = [".works"]
 
 [package.metadata.docs.rs]
 all-features = true

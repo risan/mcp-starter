@@ -38,6 +38,9 @@ const OPERATION_DEADLINE: Duration = Duration::from_secs(10);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_CLIENTS: i64 = 1000;
 const UNUSED_CLIENT_AGE_SECONDS: i64 = 24 * 60 * 60;
+/// Every exchange and refresh marks its client used, and no refresh token outlives
+/// `REFRESH_TTL`, so a client idle this long holds no live grant. The day is a margin.
+const IDLE_CLIENT_AGE_SECONDS: i64 = super::REFRESH_TTL.as_secs() + 24 * 60 * 60;
 const PRUNE_AFTER_SECONDS: i64 = 60 * 60;
 const PRUNE_BATCH: i64 = 500;
 /// The prune is optional work after a committed grant: it must not hold the token reply back.
@@ -374,8 +377,11 @@ impl GrantStore for PgStore {
             transaction
                 .execute_typed(
                     "delete from oauth_clients
-                     where last_used_at is null and registered_at < $1",
-                    &[(&(now.as_second() - UNUSED_CLIENT_AGE_SECONDS), Type::INT8)],
+                     where (last_used_at is null and registered_at < $1) or last_used_at < $2",
+                    &[
+                        (&(now.as_second() - UNUSED_CLIENT_AGE_SECONDS), Type::INT8),
+                        (&(now.as_second() - IDLE_CLIENT_AGE_SECONDS), Type::INT8),
+                    ],
                 )
                 .await?;
 
@@ -385,10 +391,23 @@ impl GrantStore for PgStore {
                 .get(0);
 
             if held >= MAX_CLIENTS {
-                transaction.commit().await?;
-                eprintln!("register: too many registered clients");
+                // A never-used client has no grant to lose; a used one may hold a live grant.
+                let evicted = transaction
+                    .execute_typed(
+                        "delete from oauth_clients where client_id = (
+                             select client_id from oauth_clients where last_used_at is null
+                             order by registered_at, client_id limit 1
+                         )",
+                        &[],
+                    )
+                    .await?;
 
-                return Ok(Registered::Full);
+                if evicted == 0 {
+                    transaction.commit().await?;
+                    eprintln!("register: too many registered clients");
+
+                    return Ok(Registered::Full);
+                }
             }
 
             transaction

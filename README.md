@@ -47,8 +47,11 @@ they describe.
 - Postgres store: tokens are stored as SHA-256 hashes, and a bearer check is one indexed query
   with no cache, so a revocation holds on the next request. Every database operation takes one of
   four permits, runs inside one 10 second deadline, and the connection asks the server to stop a
-  statement or a lock wait after 10 seconds. At most 1000 registered clients (clients that were
-  never used and are over a day old are dropped first), and each code exchange prunes up to 500
+  statement or a lock wait after 10 seconds. At most 1000 registered clients. Each registration
+  first drops clients that were never used and are over a day old, and clients not used for 61
+  days (the 60-day refresh token lifetime plus a day, so none holds a live grant), with their
+  grants. When the table is still full, the oldest never-used client makes room; only a table of
+  1000 clients used within 61 days refuses a registration. Each code exchange prunes up to 500
   grants that expired over an hour ago.
 - No rate limiting beyond the owner-mode lockout, no TLS (put it behind a proxy), no sessions:
   every MCP request is stateless.

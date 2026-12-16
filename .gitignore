@@ -1,2 +1,5 @@
 /target
 Cargo.lock
+
+# Planning notes stay on the dev box: this repository is public.
+.works/

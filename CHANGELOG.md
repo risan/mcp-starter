@@ -6,13 +6,18 @@
   API are jiff 1.x types, so a service must move to jiff 1.x too. jiff 1.0 renamed `Zoned` to
   `ZonedDateTime` and `Timestamp::to_zoned` to `Timestamp::to_zoned_datetime`, and
   `Timestamp - Timestamp` now gives a `SignedDuration`.
-- TLS uses the `aws-lc-rs` provider instead of `ring`: rustls 0.23.48 deprecated
+- Breaking: TLS uses the `aws-lc-rs` provider instead of `ring`: rustls 0.23.48 deprecated
   `rustls::crypto::ring::default_provider` (no post-quantum key exchange), and 0.23.49 deprecated
-  `ServerConfig::builder`. `http::install_crypto_provider`, the Postgres store and the test TLS
-  server now use `rustls::crypto::aws_lc_rs::default_provider()`, which offers X25519MLKEM768
-  first. aws-lc-rs builds C code, so a build needs a C compiler (Alpine: `build-base`). A
-  service that names the `ring` provider itself keeps working, but gets the same deprecation
-  warnings until it moves.
+  `ClientConfig::builder` and `ServerConfig::builder` in favour of `builder_with_provider`.
+  `http::install_crypto_provider`, the Postgres store and the test TLS server now use
+  `rustls::crypto::aws_lc_rs::default_provider()`, which offers X25519MLKEM768 first; this crate
+  turns on rustls's `aws_lc_rs` feature instead of `ring`. aws-lc-rs builds C code, so a build
+  needs a C compiler (Alpine: `build-base`). A service that turns on rustls's `ring` feature
+  itself now has both providers on, so rustls can no longer pick a default from its features:
+  a `ClientConfig::builder()` or `ServerConfig::builder()` call made before a provider is
+  installed panics. Such a service should move to the `aws_lc_rs` feature and
+  `builder_with_provider`, or call `http::install_crypto_provider` first. If it installs `ring`
+  as the default itself, `install_crypto_provider` keeps that one, and reqwest clients use it.
 - Newest dependencies: rmcp 3.15, rustls 0.23.49, hyper 1.13.1, hyper-util 0.1.22, tokio
   1.54.2, tokio-postgres 0.7.19, getrandom 0.4.4, rpassword 7.5.5, serde 1.0.230, serde_json
   1.0.157, sha2 0.11.3, tracing 0.1.45.

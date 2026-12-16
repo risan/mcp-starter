@@ -70,7 +70,7 @@ impl Config {
 
     /// The current date in the configured zone, as YYYY-MM-DD.
     pub fn today(&self, now: Timestamp) -> String {
-        now.to_zoned(self.tz.clone()).date().to_string()
+        now.to_zoned_datetime(self.tz.clone()).date().to_string()
     }
 }
 
